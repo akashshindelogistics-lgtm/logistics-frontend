@@ -327,6 +327,8 @@ export default function Dispatches() {
       );
       if (res.data) setOrders(prev => prev.map(o => (o.id === res.data!.id ? res.data! : o)));
       setEditDraft(null);
+      // A hire awaiting its truck now needs a different capacity.
+      loadHires();
     } catch (err) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
       setEditError(msg || 'Could not update the items.');
