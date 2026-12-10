@@ -70,6 +70,66 @@ describe('Dispatches page', () => {
     vi.mocked(vendorsApi.listVehicleHires).mockResolvedValue({ success: true, message: '', data: [] });
   });
 
+  it('edits a pending dispatch\'s items: change a quantity, add a stock line, save', async () => {
+    vi.mocked(orgsApi.getOrg).mockResolvedValue({
+      success: true, message: '',
+      data: {
+        id: 'org-1', name: 'Org', address: 'x', vehicles: [],
+        godowns: [{
+          id: 'g1', org_id: 'org-1', name: 'Main Godown', address: 'a',
+          stock: [
+            { description: 'Cement', quantity: 10, volume_in_size: 1, category: 'Building Materials' },
+            { description: 'Sand', quantity: 99, volume_in_size: 1, category: 'Building Materials' },
+          ],
+        }],
+      },
+    });
+    vi.mocked(dispatchesApi.listDispatches).mockResolvedValue({ success: true, message: '', data: [makeOrder()] });
+    vi.mocked(dispatchesApi.updateDispatchLineItems).mockResolvedValue({
+      success: true, message: '',
+      data: makeOrder({
+        line_items: [
+          { stock_description: 'Cement', quantity: 60, volume_in_size: 1, category: 'Building Materials' },
+          { stock_description: 'Sand', quantity: 1, volume_in_size: 1, category: 'Building Materials' },
+        ],
+      }),
+    });
+    const user = userEvent.setup();
+    render(<Dispatches />);
+
+    await user.click(await screen.findByRole('button', { name: 'Edit items' }));
+    const qty = screen.getByRole('spinbutton', { name: 'Cement' });
+    await user.clear(qty);
+    await user.type(qty, '60');
+    await user.selectOptions(screen.getByLabelText('Add item'), 'Sand');
+    await user.click(screen.getByRole('button', { name: /save items/i }));
+
+    expect(dispatchesApi.updateDispatchLineItems).toHaveBeenCalledWith('order-1', [
+      { stockDescription: 'Cement', requestedQuantity: 60 },
+      { stockDescription: 'Sand', requestedQuantity: 1 },
+    ]);
+    expect(await screen.findByText('×60')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /save items/i })).not.toBeInTheDocument();
+  });
+
+  it('shows the server\'s reason when an item edit is rejected, and hides Edit items once loaded', async () => {
+    vi.mocked(dispatchesApi.listDispatches).mockResolvedValue({
+      success: true, message: '',
+      data: [makeOrder(), makeOrder({ id: 'order-2', status: 'LOADED' })],
+    });
+    vi.mocked(dispatchesApi.updateDispatchLineItems).mockRejectedValue({
+      response: { data: { message: 'Line item update failed: Insufficient stock for \'Cement\'' } },
+    });
+    const user = userEvent.setup();
+    render(<Dispatches />);
+
+    const edit = await screen.findAllByRole('button', { name: 'Edit items' });
+    expect(edit).toHaveLength(1);
+    await user.click(edit[0]);
+    await user.click(screen.getByRole('button', { name: /save items/i }));
+    expect(await screen.findByText(/insufficient stock for 'cement'/i)).toBeInTheDocument();
+  });
+
   it('shows an empty state when there are no orders', async () => {
     vi.mocked(dispatchesApi.listDispatches).mockResolvedValue({ success: true, message: '', data: [] });
     render(<Dispatches />);
