@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { listDispatches, getDispatchSummary, updateDispatchStatus } from '../api/dispatches';
+import { listDispatches, getDispatchSummary, updateDispatchStatus, updateDispatchLineItems } from '../api/dispatches';
 import { getOrg } from '../api/orgs';
 import { listOrgInvoices, createDispatchInvoice, payInvoice } from '../api/billing';
 import { listDispatchNotifications } from '../api/notifications';
@@ -41,6 +41,10 @@ const emptyHireForm = {
 };
 type HireFormState = typeof emptyHireForm;
 
+// The server accepts line-item edits until the goods are loaded; trip stops share a truck, so not those.
+const canEditLines = (o: DispatchOrder) =>
+  !o.trip_id && (o.status === 'AWAITING_VEHICLE' || o.status === 'PENDING' || o.status === 'CONFIRMED');
+
 export default function Dispatches() {
   const rowsRef = useListAnimation();
   const [orders, setOrders] = useState<DispatchOrder[]>([]);
@@ -60,6 +64,12 @@ export default function Dispatches() {
   const [godowns, setGodowns] = useState<{ id: string; name: string }[]>([]);
   const [returnDraft, setReturnDraft] = useState<{ order: DispatchOrder; action: NextAction } | null>(null);
   const [returnGodownId, setReturnGodownId] = useState('');
+  // Stock descriptions across the org's godowns, for adding a line to a dispatch.
+  const [stockNames, setStockNames] = useState<string[]>([]);
+
+  const [editDraft, setEditDraft] = useState<{ id: string; lines: { description: string; quantity: string }[] } | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState('');
 
   const [invoices, setInvoices] = useState<Record<string, Invoice>>({});
   const [invoiceDraftId, setInvoiceDraftId] = useState<string | null>(null);
@@ -120,7 +130,11 @@ export default function Dispatches() {
     const orgId = getOrgId();
     if (orgId) {
       getOrg(orgId)
-        .then(r => setGodowns((r.data?.godowns ?? []).map(g => ({ id: g.id, name: g.name }))))
+        .then(r => {
+          const gs = r.data?.godowns ?? [];
+          setGodowns(gs.map(g => ({ id: g.id, name: g.name })));
+          setStockNames([...new Set(gs.flatMap(g => (g.stock ?? []).map(s => s.description)))].sort());
+        })
         .catch(() => { /* the godown picker just falls back to the server default */ });
       listOrgInvoices(orgId)
         .then(r => {
@@ -294,6 +308,35 @@ export default function Dispatches() {
   const setHireField = (field: keyof HireFormState) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setHireForm(prev => ({ ...prev, [field]: e.target.value }));
 
+  function openEditLines(order: DispatchOrder) {
+    setEditDraft({
+      id: order.id,
+      lines: order.line_items.map(li => ({ description: li.stock_description, quantity: String(li.quantity) })),
+    });
+    setEditError('');
+  }
+
+  async function handleSaveLines() {
+    if (!editDraft) return;
+    setEditBusy(true);
+    setEditError('');
+    try {
+      const res = await updateDispatchLineItems(
+        editDraft.id,
+        editDraft.lines.map(l => ({ stockDescription: l.description, requestedQuantity: Number(l.quantity) })),
+      );
+      if (res.data) setOrders(prev => prev.map(o => (o.id === res.data!.id ? res.data! : o)));
+      setEditDraft(null);
+      // A hire awaiting its truck now needs a different capacity.
+      loadHires();
+    } catch (err) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      setEditError(msg || 'Could not update the items.');
+    } finally {
+      setEditBusy(false);
+    }
+  }
+
   function handleConfirmReturn() {
     if (!returnDraft) return;
     applyStatus(returnDraft.order, returnDraft.action, undefined, returnGodownId || undefined);
@@ -430,6 +473,11 @@ export default function Dispatches() {
                       <td>
                         {NEXT_ACTIONS[o.status] ? (
                           <div style={{ display: 'flex', gap: 6, flexWrap: 'nowrap' }}>
+                            {canEditLines(o) && (
+                              <button className="btn btn-sm" onClick={() => openEditLines(o)} disabled={editDraft?.id === o.id}>
+                                Edit items
+                              </button>
+                            )}
                             {o.status === 'AWAITING_VEHICLE' && o.hire_id && hires[o.hire_id] && (
                               <button className="btn btn-sm btn-primary" onClick={() => openHireForm(o)}>
                                 Assign truck
@@ -488,6 +536,71 @@ export default function Dispatches() {
                         </button>
                       </td>
                     </tr>
+                    {editDraft?.id === o.id && (
+                      <tr key={`${o.id}-edit`}>
+                        <td colSpan={10} style={{ padding: '0 16px 14px' }}>
+                          <div style={{ padding: 12, background: 'var(--surface)', borderRadius: 8 }}>
+                            <p className="muted" style={{ margin: '0 0 10px' }}>
+                              Change the items on this dispatch. The old quantities go back into stock and the new ones are taken out.
+                            </p>
+                            {editDraft.lines.map((l, i) => (
+                              <div key={l.description} style={{ display: 'flex', gap: 12, alignItems: 'flex-end', marginBottom: 8 }}>
+                                <div className="field" style={{ marginBottom: 0, minWidth: 220 }}>
+                                  <label htmlFor={`edit-qty-${o.id}-${i}`}>{l.description}</label>
+                                  <input
+                                    id={`edit-qty-${o.id}-${i}`}
+                                    type="number"
+                                    min={1}
+                                    value={l.quantity}
+                                    onChange={e => {
+                                      const quantity = e.target.value;
+                                      setEditDraft(d => d && { ...d, lines: d.lines.map((x, j) => (j === i ? { ...x, quantity } : x)) });
+                                    }}
+                                  />
+                                </div>
+                                <button
+                                  className="btn btn-ghost btn-sm"
+                                  aria-label={`Remove ${l.description}`}
+                                  onClick={() => setEditDraft(d => d && { ...d, lines: d.lines.filter((_, j) => j !== i) })}
+                                  disabled={editDraft.lines.length === 1}
+                                >
+                                  <IconX size={13} /> Remove
+                                </button>
+                              </div>
+                            ))}
+                            <div style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                              <div className="field" style={{ marginBottom: 0, minWidth: 220 }}>
+                                <label htmlFor={`edit-add-${o.id}`}>Add item</label>
+                                <select
+                                  id={`edit-add-${o.id}`}
+                                  value=""
+                                  onChange={e => {
+                                    const description = e.target.value;
+                                    if (description) setEditDraft(d => d && { ...d, lines: [...d.lines, { description, quantity: '1' }] });
+                                  }}
+                                >
+                                  <option value="">Choose stock…</option>
+                                  {stockNames
+                                    .filter(n => !editDraft.lines.some(l => l.description === n))
+                                    .map(n => <option key={n} value={n}>{n}</option>)}
+                                </select>
+                              </div>
+                              <button
+                                className="btn btn-primary btn-sm"
+                                onClick={handleSaveLines}
+                                disabled={editBusy || editDraft.lines.some(l => !(Number(l.quantity) > 0))}
+                              >
+                                <IconCheck size={13} /> Save items
+                              </button>
+                              <button className="btn btn-ghost btn-sm" onClick={() => setEditDraft(null)}>
+                                <IconX size={13} /> Cancel
+                              </button>
+                            </div>
+                            {editError && <div className="errortxt" style={{ marginTop: 8 }}>{editError}</div>}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
                     {invoiceDraftId === o.id && (
                       <tr key={`${o.id}-invoice`}>
                         <td colSpan={10} style={{ padding: '0 16px 14px' }}>

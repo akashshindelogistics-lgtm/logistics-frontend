@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import api from './client';
-import { listDispatches, getDispatchSummary, updateDispatchStatus } from './dispatches';
+import {
+  listDispatches,
+  getDispatchSummary,
+  updateDispatchStatus,
+  updateDispatchLineItems,
+} from './dispatches';
 
 vi.mock('./client', () => ({
   default: {
@@ -26,6 +31,14 @@ describe('dispatches api client', () => {
     vi.mocked(api.get).mockResolvedValue({ data: { success: true, message: '', data: 'a summary' } });
     await getDispatchSummary('abc-123');
     expect(api.get).toHaveBeenCalledWith('/dispatches/abc-123/summary');
+  });
+
+  it('updateDispatchLineItems PUTs the new lines in snake_case', async () => {
+    vi.mocked(api.put).mockResolvedValue({ data: { success: true, message: '', data: {} } });
+    await updateDispatchLineItems('abc-123', [{ stockDescription: 'Bricks', requestedQuantity: 40 }]);
+    expect(api.put).toHaveBeenCalledWith('/dispatches/abc-123/line-items', {
+      line_items: [{ stock_description: 'Bricks', requested_quantity: 40 }],
+    });
   });
 
   it('updateDispatchStatus PUTs the status with no proof for a non-delivery move', async () => {
