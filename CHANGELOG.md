@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.0](https://github.com/akashshindelogistics-lgtm/logistics-frontend/compare/v0.20.0...v0.21.0) (2026-12-10)
+
+
+### Features
+
+* **dispatches:** edit a dispatch's items before it is loaded ([#27](https://github.com/akashshindelogistics-lgtm/logistics-frontend/issues/27)) ([b7f44dc](https://github.com/akashshindelogistics-lgtm/logistics-frontend/commit/b7f44dcefe930e5f27ab74db3da1cab8106c5c1c))
+
 ## [0.20.0](https://github.com/akashshindelogistics-lgtm/logistics-frontend/compare/v0.19.0...v0.20.0) (2026-11-12)
 
 
